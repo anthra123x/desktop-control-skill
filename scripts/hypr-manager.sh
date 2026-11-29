@@ -1,9 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# hypr-manager.sh - Deterministic window, workspace, and browser control for Hyprland 0.57 (CachyOS)
+# hypr-manager.sh - Deterministic window, workspace, and browser control for Hyprland (0.57+ Lua & legacy fallback)
+
+if [[ "${BASH_SOURCE[0]}" == */* ]]; then
+  _src_dir="${BASH_SOURCE[0]%/*}"
+  SCRIPT_DIR="$(cd "${_src_dir:-/}" && pwd)"
+else
+  SCRIPT_DIR="$(pwd)"
+fi
+# shellcheck source=./common.sh
+source "$SCRIPT_DIR/common.sh"
 
 CMD="${1:-help}"
+
+if [ "$CMD" != "help" ] && [ "$CMD" != "--help" ] && [ "$CMD" != "-h" ]; then
+  check_deps hyprctl jq
+fi
 
 resolve_browser_bin() {
   if [ -n "${CDP_BROWSER_BIN:-}" ] && [ -x "${CDP_BROWSER_BIN}" ]; then
@@ -18,33 +31,6 @@ resolve_browser_bin() {
   done
   echo "Error: no supported Chromium/Brave binary found" >&2
   exit 1
-}
-
-resolve_addr() {
-  local target="${1:?Error: window address (0x...), class, or title query required}"
-  if [[ "$target" =~ ^0x[0-9a-fA-F]+$ ]]; then
-    echo "$target"
-    return 0
-  fi
-  if [[ "$target" =~ ^[0-9a-fA-F]{8,}$ ]]; then
-    echo "0x$target"
-    return 0
-  fi
-
-  local addr
-  addr=$(hyprctl clients -j | jq -r --arg q "$target" '
-    ($q | ascii_downcase) as $ql |
-    (
-      [.[] | select((.class | ascii_downcase) == $ql or (.title | ascii_downcase) == $ql)][0].address
-    ) // (
-      [.[] | select((.class | ascii_downcase | contains($ql)) or (.title | ascii_downcase | contains($ql)))][0].address
-    ) // ""
-  ')
-  if [ -z "$addr" ] || [ "$addr" == "null" ]; then
-    echo "Error: target window matching '$target' not found" >&2
-    exit 1
-  fi
-  echo "$addr"
 }
 
 case "$CMD" in
@@ -73,26 +59,27 @@ case "$CMD" in
 
   move)
     TARGET_WS="${2:?Error: target workspace required (e.g. 3)}"
-    ADDR=$(resolve_addr "${3:?Error: target window address (0x...), class, or title required}")
-    hyprctl dispatch "hl.dsp.window.move({ window = hl.get_window(\"address:$ADDR\"), workspace = $TARGET_WS })"
+    ADDR=$(resolve_window_addr "${3:?Error: target window address (0x...), class, or title required}")
+    hypr_dispatch_action move "$ADDR" "$TARGET_WS"
     ;;
 
   focus-window)
-    ADDR=$(resolve_addr "${2:?Error: target window address (0x...), class, or title required}")
-    hyprctl dispatch "hl.dsp.focus({ window = hl.get_window(\"address:$ADDR\") })"
+    ADDR=$(resolve_window_addr "${2:?Error: target window address (0x...), class, or title required}")
+    hypr_dispatch_action focus-window "$ADDR"
     ;;
 
   focus-ws)
     TARGET_WS="${2:?Error: target workspace required}"
-    hyprctl dispatch "hl.dsp.focus({ workspace = $TARGET_WS })"
+    hypr_dispatch_action focus-ws "$TARGET_WS"
     ;;
 
   close)
-    ADDR=$(resolve_addr "${2:?Error: target window address (0x...), class, or title required}")
-    hyprctl dispatch "hl.dsp.window.close({ window = hl.get_window(\"address:$ADDR\") })"
+    ADDR=$(resolve_window_addr "${2:?Error: target window address (0x...), class, or title required}")
+    hypr_dispatch_action close "$ADDR"
     ;;
 
   ensure-browser)
+    check_deps curl
     PORT="${2:-9222}"
     TARGET_WS="${3:-}"
     if curl -sf "http://127.0.0.1:${PORT}/json/version" >/dev/null 2>&1; then
@@ -100,13 +87,13 @@ case "$CMD" in
       exit 0
     fi
     BIN=$(resolve_browser_bin)
-    "$BIN" "--remote-debugging-port=${PORT}" --new-window "about:blank" >/dev/null 2>&1 &
+    "$BIN" "--remote-debugging-port=${PORT}" --new-window "about:blank" </dev/null >/dev/null 2>&1 &
     for _ in {1..40}; do
       if curl -sf "http://127.0.0.1:${PORT}/json/version" >/dev/null 2>&1; then
         if [ -n "$TARGET_WS" ]; then
           ADDR=$(hyprctl clients -j | jq -r '[.[] | select(.class == "brave-browser" or .class == "google-chrome" or .class == "chromium")][-1].address // ""')
           if [ -n "$ADDR" ]; then
-            hyprctl dispatch "hl.dsp.window.move({ window = hl.get_window(\"address:$ADDR\"), workspace = $TARGET_WS })" >/dev/null 2>&1 || true
+            hypr_dispatch_action move "$ADDR" "$TARGET_WS" >/dev/null 2>&1 || true
           fi
         fi
         echo "CDP_LAUNCHED: bin=$BIN port=$PORT"
@@ -119,13 +106,14 @@ case "$CMD" in
     ;;
 
   isolate)
+    check_deps comm
     URL="${2:?Error: URL required}"
     TARGET_WS="${3:?Error: target workspace required}"
     BIN=$(resolve_browser_bin)
 
     BEFORE=$(hyprctl clients -j | jq -r '.[].address')
 
-    "$BIN" --new-window "$URL" >/dev/null 2>&1 &
+    "$BIN" --new-window "$URL" </dev/null >/dev/null 2>&1 &
 
     NEW_ADDR=""
     for _ in {1..25}; do
@@ -139,7 +127,7 @@ case "$CMD" in
     done
 
     if [ -n "$NEW_ADDR" ]; then
-      hyprctl dispatch "hl.dsp.window.move({ window = hl.get_window(\"address:$NEW_ADDR\"), workspace = $TARGET_WS })" >/dev/null 2>&1
+      hypr_dispatch_action move "$NEW_ADDR" "$TARGET_WS" >/dev/null 2>&1
       echo "ISOLATED_OK: address=$NEW_ADDR workspace=$TARGET_WS"
     else
       echo "ISOLATED_FALLBACK: opened in active browser session"
@@ -147,7 +135,7 @@ case "$CMD" in
     ;;
 
   *)
-    echo "Usage: $0 {list|list-json|monitors|workspaces|active|move <ws> <target>|focus-window <target>|focus-ws <ws>|close <target>|ensure-browser [port] [ws]|isolate <url> <ws>}"
-    exit 1
+    echo "Usage: $0 {list|list-json|monitors|workspaces|active|move <ws> <target>|focus-window <target>|focus-ws <ws>|close <target>|ensure-browser [port] [ws]|isolate <url> <ws>}" >&2
+    exit $([ "$CMD" = "help" ] || [ "$CMD" = "--help" ] || [ "$CMD" = "-h" ] && echo 0 || echo 1)
     ;;
 esac
