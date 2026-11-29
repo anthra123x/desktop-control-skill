@@ -1,0 +1,25 @@
+# Local agent memory (strictly excluded from VCS and production)
+**/*README.agent.md
+*.agent.md
+*.local.md
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Temporary verification artifacts and screenshots
+scratch/
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.log
+
+# Dependencies, editors and OS artifacts
+node_modules/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.zed/
