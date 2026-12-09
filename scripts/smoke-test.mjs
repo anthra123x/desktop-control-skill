@@ -298,6 +298,14 @@ test('CLI runs when invoked through a symlink (harness install)', (t) => {
   }
 });
 
+test('installer resolves the skill name from SKILL.md frontmatter', () => {
+  const res = spawnSync(process.execPath, [path.join(SCRIPTS_DIR, 'install.mjs'), '--print', '--harness', 'opencode'], {
+    encoding: 'utf8',
+  });
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(path.basename(res.stdout.trim()), 'desktop-control');
+});
+
 test('cdp-cli.mjs help exits 0 and unknown command exits 1', () => {
   const helpRun = spawnSync(process.execPath, [CLI_PATH, 'help'], { encoding: 'utf8' });
   assert.equal(helpRun.status, 0);

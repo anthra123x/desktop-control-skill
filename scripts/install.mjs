@@ -12,7 +12,20 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SKILL_NAME = path.basename(SKILL_DIR);
+
+/** Prefer the `name` from SKILL.md so clones with any folder name install correctly. */
+function resolveSkillName() {
+  try {
+    const front = fs.readFileSync(path.join(SKILL_DIR, 'SKILL.md'), 'utf8').match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    const name = front && /^name:\s*(\S+)\s*$/m.exec(front[1]);
+    if (name) return name[1];
+  } catch {
+    // Fall back to the directory name.
+  }
+  return path.basename(SKILL_DIR);
+}
+
+const SKILL_NAME = resolveSkillName();
 
 const HARNESSES = {
   opencode: ['.config/opencode/skills', '.opencode/skills'],
