@@ -3,6 +3,13 @@
  * for the zero-dependency desktop-control CDP stack.
  */
 
+import { loadEnvFile, SKILL_DIR } from './env.mjs';
+
+// Load `<SKILL_DIR>/.env` before reading any process.env value below.
+loadEnvFile();
+
+export { SKILL_DIR };
+
 export const DEFAULT_CDP_URL = process.env.CDP_URL || 'http://127.0.0.1:9222';
 
 /**
@@ -90,12 +97,6 @@ export const DEFAULT_MOTION_SELECTORS = Object.freeze([
   '[class*="transition"]',
   '[class*="skeleton"]',
   '[aria-busy="true"]',
-]);
-
-export const BROWSER_CANDIDATES = Object.freeze([
-  '/usr/bin/brave',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
 ]);
 
 const FUNCTION_KEYS = Object.fromEntries(

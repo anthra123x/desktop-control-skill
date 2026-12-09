@@ -1,4 +1,5 @@
 export const DEFAULT_CDP_URL: string;
+export const SKILL_DIR: string;
 
 export const DEFAULT_TIMEOUTS: Readonly<{
   navigate: number;
@@ -114,11 +115,46 @@ export function parseViewportSpec(spec: ViewportSpec): ViewportConfig;
 export function resolveKeyCombo(keyOrCombo: string): { def: KeyDef; modifiers: number };
 export function getCdpVersion(cdpUrl?: string): Promise<Record<string, any>>;
 export function listCdpTargets(cdpUrl?: string): Promise<Array<Record<string, any>>>;
+export function detectActivePageId(
+  cdpUrl?: string,
+  options?: { timeoutMs?: number },
+): Promise<string | null>;
 export function ensureCdpBrowser(options?: {
   cdpUrl?: string;
   launchIfClosed?: boolean;
   timeoutMs?: number;
-}): Promise<{ cdpUrl: string; version: Record<string, any>; launched: boolean }>;
+  bin?: string;
+  profileDir?: string;
+}): Promise<{
+  cdpUrl: string;
+  version: Record<string, any>;
+  launched: boolean;
+  bin: string | null;
+  profileDir: string | null;
+}>;
+
+export interface DesktopInfo {
+  id: string;
+  session: 'native' | 'wayland' | 'x11' | 'headless';
+  supported: boolean;
+}
+
+export function detectOs(): {
+  platform: string;
+  arch: string;
+  type: string;
+  release: string;
+  isWindows: boolean;
+  isMac: boolean;
+  isLinux: boolean;
+};
+export function detectDesktop(env?: NodeJS.ProcessEnv, platform?: string): DesktopInfo;
+export function resolveBrowserExecutable(
+  env?: NodeJS.ProcessEnv,
+  platform?: string,
+): { bin: string; source: 'env' | 'auto' } | null;
+export function resolveProfileDir(env?: NodeJS.ProcessEnv): string;
+export function whichSync(command: string, env?: NodeJS.ProcessEnv): string | null;
 
 export class CdpTab {
   targetId: string;

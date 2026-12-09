@@ -1,27 +1,33 @@
-import { spawn } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
-  BROWSER_CANDIDATES,
   DEFAULT_CDP_URL,
   DEFAULT_MOTION_SELECTORS,
   DEFAULT_TIMEOUTS,
   KEY_DEFS,
+  SKILL_DIR,
   VIEWPORT_PRESETS,
   parsePositiveInt,
   parseViewportSpec,
   resolveKeyCombo,
 } from './config.mjs';
+import { detectDesktop, detectOs, launchBrowser, resolveBrowserExecutable, resolveProfileDir, whichSync } from './platform.mjs';
 
 export {
   DEFAULT_CDP_URL,
   DEFAULT_MOTION_SELECTORS,
   DEFAULT_TIMEOUTS,
   KEY_DEFS,
+  SKILL_DIR,
   VIEWPORT_PRESETS,
   parseViewportSpec,
   resolveKeyCombo,
+  detectDesktop,
+  detectOs,
+  resolveBrowserExecutable,
+  resolveProfileDir,
+  whichSync,
 };
 
 /**
@@ -101,7 +107,16 @@ const __cdpWaitScrollStable = () => {
     let lastY = window.scrollY;
     let stable = 0;
     let frames = 0;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(safetyTimer);
+      resolve();
+    };
+    const safetyTimer = setTimeout(finish, 180);
     const tick = () => {
+      if (done) return;
       frames += 1;
       const dx = Math.abs(window.scrollX - lastX);
       const dy = Math.abs(window.scrollY - lastY);
@@ -110,7 +125,7 @@ const __cdpWaitScrollStable = () => {
       if (dx < 0.5 && dy < 0.5) stable += 1;
       else stable = 0;
       if (stable >= 2 || frames >= 20) {
-        resolve();
+        finish();
         return;
       }
       requestAnimationFrame(tick);
@@ -146,54 +161,122 @@ export async function listCdpTargets(cdpUrl = DEFAULT_CDP_URL) {
   return list.filter((t) => t.type === 'page');
 }
 
-function findBrowserExecutable() {
-  const candidates = [process.env.CDP_BROWSER_BIN, ...BROWSER_CANDIDATES].filter(Boolean);
-  return candidates.find((p) => fsSync.existsSync(p)) || 'brave';
-}
-
 /**
- * Ensure a CDP-enabled Chromium/Brave instance is reachable, launching it if needed.
- * @param {{ cdpUrl?: string, launchIfClosed?: boolean, timeoutMs?: number }} [options]
+ * Ensure a CDP-enabled Chromium/Brave instance is reachable, launching it on an
+ * isolated profile if needed. An isolated `--user-data-dir` is mandatory on
+ * Chrome/Chromium 136+, which refuses remote debugging on the default profile.
+ * @param {{
+ *   cdpUrl?: string,
+ *   launchIfClosed?: boolean,
+ *   timeoutMs?: number,
+ *   bin?: string,
+ *   profileDir?: string,
+ * }} [options]
  */
 export async function ensureCdpBrowser({
   cdpUrl = DEFAULT_CDP_URL,
   launchIfClosed = true,
   timeoutMs = DEFAULT_TIMEOUTS.browserLaunch,
+  bin = null,
+  profileDir = null,
 } = {}) {
   try {
     const version = await getCdpVersion(cdpUrl);
-    return { cdpUrl, version, launched: false };
+    return { cdpUrl, version, launched: false, bin: null, profileDir: null };
   } catch {
     if (!launchIfClosed) {
       throw new Error(`CDP endpoint ${cdpUrl} is not reachable and launchIfClosed is false`);
     }
   }
 
-  const parsed = new URL(cdpUrl);
-  const port = parsed.port || '9222';
-  const bin = findBrowserExecutable();
-  const child = spawn(bin, [`--remote-debugging-port=${port}`, '--new-window', 'about:blank'], {
-    detached: true,
-    stdio: 'ignore',
-  });
-  child.unref();
-
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const version = await getCdpVersion(cdpUrl);
-      return { cdpUrl, version, launched: true };
-    } catch {
-      await new Promise((r) => setTimeout(r, 250));
-    }
+  const resolved = bin ? { bin, source: 'explicit' } : resolveBrowserExecutable();
+  if (!resolved) {
+    throw new Error(
+      'No supported Chromium-family browser found. Set CDP_BROWSER_BIN to the browser executable ' +
+        '(Chrome, Brave, Chromium, or Edge).',
+    );
   }
 
-  throw new Error(`Timed out waiting for browser CDP at ${cdpUrl} after spawning ${bin}`);
+  const launched = await launchBrowser({
+    cdpUrl,
+    bin: resolved.bin,
+    profileDir: profileDir || resolveProfileDir(),
+    timeoutMs,
+  });
+
+  return {
+    cdpUrl,
+    version: launched.version,
+    launched: true,
+    bin: resolved.bin,
+    profileDir: launched.userDataDir,
+  };
+}
+
+async function probeVisibility(wsUrl, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let ws = null;
+    let settled = false;
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        ws?.close();
+      } catch {}
+      if (err) reject(err);
+      else resolve(value);
+    };
+    const timer = setTimeout(() => finish(new Error('visibility probe timed out')), timeoutMs);
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch (err) {
+      finish(err);
+      return;
+    }
+    ws.addEventListener('open', () => {
+      ws.send(
+        JSON.stringify({
+          id: 1,
+          method: 'Runtime.evaluate',
+          params: { expression: 'document.visibilityState', returnByValue: true },
+        }),
+      );
+    });
+    ws.addEventListener('message', (event) => {
+      try {
+        const msg = JSON.parse(typeof event.data === 'string' ? event.data : String(event.data));
+        if (msg.id === 1) finish(null, msg.result?.result?.value ?? null);
+      } catch {
+        // Ignore unrelated or malformed frames.
+      }
+    });
+    ws.addEventListener('error', (event) => finish(event.error || new Error('WebSocket error')));
+    ws.addEventListener('close', () => finish(new Error('WebSocket closed')));
+  });
 }
 
 /**
- * High-level controller bound to a single isolated CDP page target.
+ * Find the page target that is actually visible (the user's active tab).
+ * Falls back to the first page when no tab reports `visible`.
+ * @param {string} [cdpUrl]
+ * @param {{ timeoutMs?: number }} [options]
  */
+export async function detectActivePageId(cdpUrl = DEFAULT_CDP_URL, { timeoutMs = 800 } = {}) {
+  const pages = await listCdpTargets(cdpUrl).catch(() => []);
+  return detectActivePageIdFrom(pages, timeoutMs);
+}
+
+async function detectActivePageIdFrom(pages, timeoutMs = 800) {
+  for (const page of pages) {
+    if (!page.webSocketDebuggerUrl) continue;
+    const state = await probeVisibility(page.webSocketDebuggerUrl, timeoutMs).catch(() => null);
+    if (state === 'visible') return page.id;
+  }
+  return pages[0]?.id ?? null;
+}
+
+
 export class CdpTab {
   static #hostZoomCache = new Map();
 
@@ -601,13 +684,15 @@ export class CdpTab {
             const style = getComputedStyle(img);
             return style.display !== 'none' && style.visibility !== 'hidden' && img.getAttribute('src');
           });
-          const brokenImgs = imgs.filter((img) => !img.complete || img.naturalWidth === 0).length;
+          const brokenImgs = imgs.filter((img) => img.complete && img.naturalWidth === 0).length;
+          const pendingImgs = imgs.filter((img) => !img.complete).length;
           const pattern = ${loadingTextPattern ? JSON.stringify(loadingTextPattern) : 'null'};
           const matchesLoadingText = pattern ? new RegExp(pattern, 'i').test(text) : false;
           return {
             readyState: document.readyState,
             busyNodes,
             brokenImgs,
+            pendingImgs,
             matchesLoadingText,
             bodyLen: text.trim().length,
             path: location.pathname,
@@ -627,7 +712,7 @@ export class CdpTab {
       const clean =
         state.readyState === 'complete' &&
         state.busyNodes === 0 &&
-        state.brokenImgs === 0 &&
+        state.pendingImgs === 0 &&
         !state.matchesLoadingText &&
         state.bodyLen >= minBodyLen;
 
@@ -1571,7 +1656,7 @@ export async function openIsolatedTab({
     timeoutMs: parsePositiveInt(defaultTimeoutMs) ?? DEFAULT_TIMEOUTS.browserLaunch,
   });
   const existingPages = await listCdpTargets(cdpUrl).catch(() => []);
-  const previousTabId = existingPages[0]?.id ?? null;
+  const previousTabId = restorePreviousOnClose ? await detectActivePageIdFrom(existingPages) : null;
 
   const target = await fetchJson(`${cdpUrl}/json/new?${encodeURIComponent('about:blank')}`, {
     method: 'PUT',

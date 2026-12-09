@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { isMainModule } from './env.mjs';
 import {
   DEFAULT_CDP_URL,
   DEFAULT_TIMEOUTS,
@@ -9,9 +9,11 @@ import {
   withCdpTab,
 } from './cdp-browser.mjs';
 import { parsePositiveInt } from './config.mjs';
+import { collectDoctorReport } from './doctor.mjs';
 
 const BOOLEAN_FLAGS = new Set([
   'launch',
+  'probe',
   'mobile',
   'desktop-only',
   'full-page',
@@ -127,6 +129,7 @@ Global Options:
   --viewport <preset|WxH>                 Viewport preset (desktop,laptop,tablet,mobile,wide) or WxH
 
 Commands:
+  doctor [--probe] [--launch]             Report OS, browser, desktop backend, tools, and capabilities
   status [--launch]                       Check CDP browser endpoint and open page count
   tabs                                    List open browser page targets (read-only)
   audit <url> [options]                   Audit URL / routes for errors, overflow, images, screenshots
@@ -210,6 +213,36 @@ async function applyPostWaitAndCapture(tab, args) {
       failedRequests: tab.failedRequests,
     },
   };
+}
+
+async function cmdDoctor(args) {
+  const cdpUrl = args['cdp-url'] || DEFAULT_CDP_URL;
+  const report = collectDoctorReport({ cdpUrl });
+
+  if (args.probe || args.launch) {
+    try {
+      const info = await ensureCdpBrowser({
+        cdpUrl,
+        launchIfClosed: Boolean(args.launch),
+        timeoutMs: resolveTimeoutArg(args) ?? DEFAULT_TIMEOUTS.browserLaunch,
+      });
+      report.cdp = {
+        reachable: true,
+        launched: info.launched,
+        bin: info.bin ?? report.browser.bin,
+        profileDir: info.profileDir ?? null,
+        browserVersion: info.version?.Browser ?? null,
+      };
+    } catch (err) {
+      report.cdp = {
+        reachable: false,
+        launched: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  printResult(args, report);
 }
 
 async function cmdStatus(args) {
@@ -471,6 +504,7 @@ async function cmdEval(args) {
 }
 
 const COMMANDS = {
+  doctor: cmdDoctor,
   status: cmdStatus,
   tabs: cmdTabs,
   audit: cmdAudit,
@@ -500,7 +534,7 @@ async function main() {
   await handler(args);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (isMainModule(import.meta.url)) {
   main().catch((err) => {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
