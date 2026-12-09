@@ -230,7 +230,7 @@ test('doctor reports capabilities and consistent degradation notes', () => {
 test('env parser handles comments, exports, and quoted values', () => {
   const parsed = parseEnv(['# comment', '', 'A=1', 'export B="two words"', "C='single'"].join('\n'));
   assert.deepEqual(parsed, { A: '1', B: 'two words', C: 'single' });
-  assert.ok(SKILL_DIR.endsWith('desktop-control'), SKILL_DIR);
+  assert.equal(SKILL_DIR, path.resolve(SCRIPTS_DIR, '..'));
 });
 
 test('desktop builds pure command plans per backend', () => {
