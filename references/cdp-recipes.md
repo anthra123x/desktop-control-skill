@@ -2,6 +2,8 @@
 
 Plantillas listas para adaptar en cualquier proyecto web o aplicación nativa desde scripts temporales en `scratch/`.
 
+> Los imports resuelven `DESKTOP_CONTROL_DIR` o, si no está definida, el directorio actual (`cwd`). Ejecuta con `DESKTOP_CONTROL_DIR="$SKILL_DIR" node scratch/tu-script.mjs` cuando el scratch viva fuera de la skill.
+
 ---
 
 ## 1. Smoke E2E completo (Login + Consola/HTTP `0` errores)
@@ -12,7 +14,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const { withCdpTab } = await import(
-  pathToFileURL(path.join(os.homedir(), '.gemini/config/skills/desktop-control/scripts/cdp-browser.mjs')).href
+  pathToFileURL(path.join(process.env.DESKTOP_CONTROL_DIR || process.cwd(), 'scripts/cdp-browser.mjs')).href
 );
 
 const report = await withCdpTab({ url: 'http://127.0.0.1:5173/login', viewport: 'desktop' }, async (tab) => {
@@ -45,7 +47,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const { withCdpTab } = await import(
-  pathToFileURL(path.join(os.homedir(), '.gemini/config/skills/desktop-control/scripts/cdp-browser.mjs')).href
+  pathToFileURL(path.join(process.env.DESKTOP_CONTROL_DIR || process.cwd(), 'scripts/cdp-browser.mjs')).href
 );
 
 const result = await withCdpTab({ url: 'http://127.0.0.1:5173/' }, async (tab) => {
@@ -78,7 +80,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const { withCdpTab } = await import(
-  pathToFileURL(path.join(os.homedir(), '.gemini/config/skills/desktop-control/scripts/cdp-browser.mjs')).href
+  pathToFileURL(path.join(process.env.DESKTOP_CONTROL_DIR || process.cwd(), 'scripts/cdp-browser.mjs')).href
 );
 
 const res = await withCdpTab({ url: 'about:blank' }, async (tab) => {
@@ -109,7 +111,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const { withCdpTab } = await import(
-  pathToFileURL(path.join(os.homedir(), '.gemini/config/skills/desktop-control/scripts/cdp-browser.mjs')).href
+  pathToFileURL(path.join(process.env.DESKTOP_CONTROL_DIR || process.cwd(), 'scripts/cdp-browser.mjs')).href
 );
 
 const a11y = await withCdpTab({ url: 'http://127.0.0.1:5173/', viewport: 'desktop' }, async (tab) => {
@@ -146,7 +148,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const { withCdpTab } = await import(
-  pathToFileURL(path.join(os.homedir(), '.gemini/config/skills/desktop-control/scripts/cdp-browser.mjs')).href
+  pathToFileURL(path.join(process.env.DESKTOP_CONTROL_DIR || process.cwd(), 'scripts/cdp-browser.mjs')).href
 );
 
 const presets = ['desktop', 'laptop', 'tablet', 'mobile'];
@@ -181,7 +183,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const { withCdpTab } = await import(
-  pathToFileURL(path.join(os.homedir(), '.gemini/config/skills/desktop-control/scripts/cdp-browser.mjs')).href
+  pathToFileURL(path.join(process.env.DESKTOP_CONTROL_DIR || process.cwd(), 'scripts/cdp-browser.mjs')).href
 );
 
 const result = await withCdpTab({ url: 'http://127.0.0.1:5173/profile', defaultTimeoutMs: 30000 }, async (tab) => {
@@ -215,7 +217,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const { withCdpTab } = await import(
-  pathToFileURL(path.join(os.homedir(), '.gemini/config/skills/desktop-control/scripts/cdp-browser.mjs')).href
+  pathToFileURL(path.join(process.env.DESKTOP_CONTROL_DIR || process.cwd(), 'scripts/cdp-browser.mjs')).href
 );
 
 const perf = await withCdpTab({ url: 'http://127.0.0.1:5173/' }, async (tab) => {
@@ -248,13 +250,28 @@ console.log(JSON.stringify(perf, null, 2));
 
 ---
 
-## 8. Prueba de Aplicación Nativa en Escritorio (Hyprland + `desktop-vision` + `desktop-input`)
+## 8. Prueba de Aplicación Nativa en Escritorio
+
+Portable: `desktop.mjs` (cualquier backend). Extras Hyprland: `desktop-vision.sh` + `desktop-input.sh`.
+
+```bash
+# Backend-agnóstico (Linux/macOS/Windows)
+SKILL="${DESKTOP_CONTROL_DIR:-$(pwd)}"
+node "$SKILL/scripts/desktop.mjs" info
+node "$SKILL/scripts/desktop.mjs" capture --out ./scratch/native_before.png
+node "$SKILL/scripts/desktop.mjs" windows
+node "$SKILL/scripts/desktop.mjs" focus "zathura"
+node "$SKILL/scripts/desktop.mjs" key ctrl+PageDown
+node "$SKILL/scripts/desktop.mjs" capture --out ./scratch/native_after.png
+```
+
+Extras específicos de Hyprland (solo si `doctor` reporta `hyprland`):
 
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
 
-SKILL="$HOME/.gemini/config/skills/desktop-control/scripts"
+SKILL="${DESKTOP_CONTROL_DIR:-$(pwd)}/scripts"
 
 # 1. Identificar monitores y ventana objetivo (p. ej. visor PDF o app nativa)
 "$SKILL/desktop-vision.sh" info
